@@ -23,14 +23,17 @@ export const instagram: Platform = {
     if (page.url().includes("/accounts/login")) throw new Error("Instagram asked for login. Log in in the Chrome window, then run again.");
     for (const b of await page.locator('button:text-is("Not Now"), button:text-is("Not now")').all()) await b.click().catch(() => {});
 
-    const create = page.locator('a:has(svg[aria-label="New post"]), [role="link"]:has(svg[aria-label="New post"]), svg[aria-label="New post"]').first();
+    const create = page.locator('a:has(svg[aria-label="New post"]), [role="link"]:has(svg[aria-label="New post"]), svg[aria-label="New post"], a[href="#"]:has(svg[aria-label="Post"])').first(); // renamed to "Post" in Dec 2026
     await create.waitFor({ state: "visible", timeout: 30_000 });
     await create.click();
-    const postOption = page.locator('span:text-is("Post"), a:has(svg[aria-label="Post"])').first();
-    if (await postOption.isVisible({ timeout: 2000 }).catch(() => false)) await postOption.click();
+    const fileInput = page.locator('input[type="file"]').first();
+    // The new button opens the upload window straight away; the old one opens a menu with "Post" in it first.
+    if (!(await fileInput.waitFor({ state: "attached", timeout: 3000 }).then(() => true, () => false))) {
+      const postOption = page.locator('span:text-is("Post"), a:has(svg[aria-label="Post"])').first();
+      if (await postOption.isVisible().catch(() => false)) await postOption.click();
+    }
     log("Create dialog open, handing over the video...");
 
-    const fileInput = page.locator('input[type="file"]').first();
     await fileInput.waitFor({ state: "attached", timeout: 30_000 });
     await fileInput.setInputFiles(input.video);
 
