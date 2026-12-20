@@ -41,17 +41,30 @@ export const instagram: Platform = {
     const okBtn = page.locator('[role="dialog"] button:text-is("OK")').first();
     if (await okBtn.isVisible({ timeout: 4000 }).catch(() => false)) await okBtn.click();
 
-    for (let i = 0; i < 2; i++) {
-      const next = page.locator('[role="dialog"] [role="button"]:text-is("Next"), [role="dialog"] button:text-is("Next")').first();
-      await next.waitFor({ state: "visible", timeout: uploadMs });
+    // Instagram crops to a square unless told otherwise, which cuts the top and bottom off a tall video.
+    const crop = page.locator('[role="dialog"] button:has(svg[aria-label="Select crop" i])').first();
+    const original = page.locator('[role="dialog"]').getByText("Original", { exact: true }).first();
+    await crop.waitFor({ state: "visible", timeout: uploadMs });
+    for (let i = 0; i < 5 && !(await original.isVisible()); i++) {
+      await crop.click({ force: true, timeout: 5000 }).catch(() => {});
+      await page.waitForTimeout(1000);
+    }
+    if (!(await original.isVisible())) throw new Error("Instagram's crop menu didn't open, so the video would be cut to a square. Nothing was posted.");
+    await original.click({ force: true });
+    await page.waitForTimeout(800);
+
+    // Instagram ignores Next while the video is still loading, so press it until the caption box is there.
+    const next = page.locator('[role="dialog"] [role="button"]:text-is("Next"), [role="dialog"] button:text-is("Next")').first();
+    const caption = page.locator('[role="dialog"] [aria-label="Write a caption..."], [role="dialog"] [contenteditable="true"]').first();
+    const until = Date.now() + uploadMs;
+    while (!(await caption.isVisible()) && Date.now() < until) {
       // Instagram nests the clickable Next inside another role=button div, so a strict
       // click fails the hit-test ("subtree intercepts pointer events"). The topmost
       // element at the button's center IS the Next button, so a forced click is correct.
-      await next.click({ force: true });
+      await next.click({ force: true, timeout: 5000 }).catch(() => {});
       await page.waitForTimeout(1500);
     }
-    const caption = page.locator('[role="dialog"] [aria-label="Write a caption..."], [role="dialog"] [contenteditable="true"]').first();
-    await caption.waitFor({ state: "visible", timeout: 30_000 });
+    await caption.waitFor({ state: "visible", timeout: 5000 });
     await caption.click();
     await typeCaption(page, input.caption, 15);
     log("Caption typed.");
