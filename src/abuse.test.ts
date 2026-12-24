@@ -231,6 +231,12 @@ test("the phone page is served with a CSP, no referrer and no framing; a page on
   assert.equal(allowedRequest(mk({ host: "x.trycloudflare.com", origin: "null" }), 1, true).ok, false);
   assert.equal(allowedRequest(mk({ host: "x.trycloudflare.com", "sec-fetch-site": "cross-site" }), 1, true).ok, false);
   assert.equal(allowedRequest(mk({ host: "x.trycloudflare.com" }), 1, true).ok, true, "the phone's own requests and scripts carry no Origin");
+  const tap = { host: "x.ts.net", "sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" };
+  const at = (method: string, url: string, headers: Record<string, string>) => ({ method, url, headers }) as any;
+  assert.equal(allowedRequest(at("GET", "/m?k=a&d=b", tap), 1, true).ok, true, "a link on another page may open the phone page");
+  assert.equal(allowedRequest(at("POST", "/m?k=a", tap), 1, true).ok, false);
+  assert.equal(allowedRequest(at("GET", "/api/history", tap), 1, true).ok, false);
+  assert.equal(allowedRequest(at("GET", "/m?k=a", { ...tap, "sec-fetch-dest": "iframe" }), 1, true).ok, false);
 });
 
 test("over HTTP: wrong keys get 401, then 429, and then the right key from that client is refused too", async () => {
@@ -240,4 +246,14 @@ test("over HTTP: wrong keys get 401, then 429, and then the right key from that 
   assert.equal(got[5], 429);
   const right = await send("GET", "/api/app", { "x-poster-key": KEY });
   assert.equal(right.status, 429, "the lock holds even for the right key, so a guesser can't tell when they hit it");
+});
+
+test("visitors through a tunnel are told apart, and nobody can pretend to be someone else", async () => {
+  const { clientOf } = await import("./guard.ts");
+  const from = (remoteAddress: string, headers: Record<string, string> = {}) => clientOf({ socket: { remoteAddress }, headers } as any);
+  assert.equal(from("127.0.0.1", { "x-forwarded-for": "203.0.113.9" }), "203.0.113.9");
+  assert.equal(from("::ffff:127.0.0.1", { "x-forwarded-for": "1.1.1.1, 203.0.113.9" }), "203.0.113.9", "a forged first entry changes nothing");
+  assert.equal(from("127.0.0.1", { "cf-connecting-ip": "203.0.113.7" }), "203.0.113.7");
+  assert.equal(from("10.0.0.5", { "x-forwarded-for": "9.9.9.9", "cf-connecting-ip": "8.8.8.8" }), "10.0.0.5", "on the Wi-Fi the headers are not believed");
+  assert.equal(from("127.0.0.1"), "127.0.0.1");
 });

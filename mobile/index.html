@@ -17,6 +17,10 @@
     --card:rgba(255,255,255,.045); --card-brd:rgba(255,255,255,.09);
     --field:#080b14; --ok:#2BD67B; --radius:20px;
   }
+  /* Skyler's look, for links with &look=drums: the same stage as the page it is opened from */
+  [data-look=drums]{--pink:#ff8fb8;--pink-deep:#c9527f;--ink:#2a1650;--ink-2:#371f66;--pop:#ffd15c;--field:#1f0f3d;
+    --muted:rgba(255,246,230,.74);--muted-2:rgba(255,246,230,.55);--card:rgba(255,246,230,.07);--card-brd:rgba(255,246,230,.16)}
+  [data-look=drums] body{background:var(--ink)}
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
   html,body{margin:0}
   body{
@@ -249,6 +253,7 @@
 <script>
 const QS = new URLSearchParams(location.search);
 const KEY = QS.get("k") || "";
+if (QS.get("look") === "drums") { document.documentElement.dataset.look = "drums"; document.title = "Skyler's Stage"; document.querySelector(".brand h1").textContent = "Skyler's Stage"; document.querySelector('meta[name="theme-color"]').content = "#2a1650"; }
 let DEV = QS.get("d") || (()=>{ try{ return localStorage.getItem("poster-device")||localStorage.getItem("taboost-device")||""; }catch{ return ""; } })();
 const hdrs = () => ({ ...(KEY?{"x-poster-key":KEY}:{}), ...(DEV?{"x-poster-device":DEV}:{}) });
 const api = (p, opts={}) => fetch(p, { ...opts, headers: { ...(opts.headers||{}), ...hdrs() } });
@@ -461,6 +466,8 @@ async function loadStatus(){
   }catch(e){ $("accounts").innerHTML=""; banner("Couldn't reach the poster: "+e.message, "err"); }
 }
 
+// Words already typed on the page that linked here come along after the #, which never leaves the phone.
+{ const w = new URLSearchParams(location.hash.slice(1)); for (const id of ["caption", "stitle", "sartist"]) if (w.get(id)) $(id).value = w.get(id).slice(0, 5000); $("cc").textContent = $("caption").value.length; }
 $("caption").oninput = () => { $("cc").textContent = $("caption").value.length; followMain(); };
 
 $("file").onchange = () => {

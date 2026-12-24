@@ -15,12 +15,15 @@ export function safeEqual(a: string, b: string): boolean {
   return timingSafeEqual(x, y);
 }
 
-/** Who is knocking. Behind the tunnel every request comes from 127.0.0.1, and cloudflared says who
- *  really sent it in cf-connecting-ip; on the Wi-Fi it is the socket's own address. */
+/** Who is knocking. Behind a tunnel (Tailscale Funnel or cloudflared) every request comes from
+ *  127.0.0.1, and the tunnel itself adds the real sender as the LAST entry of x-forwarded-for, so a
+ *  forged entry before it changes nothing. Anyone not on this Mac is known by the socket's own
+ *  address only: their headers could say anything. */
 export function clientOf(req: IncomingMessage): string {
-  const cf = req.headers["cf-connecting-ip"];
-  const real = typeof cf === "string" && cf.length < 64 ? cf.trim() : "";
-  return real || req.socket.remoteAddress || "unknown";
+  const socket = req.socket.remoteAddress || "unknown";
+  if (!/^(127\.|::1$|::ffff:127\.)/.test(socket)) return socket;
+  const short = (v: unknown) => { const s = String(Array.isArray(v) ? v.at(-1) : v ?? "").split(",").at(-1)!.trim(); return s.length < 64 ? s : ""; };
+  return short(req.headers["x-forwarded-for"]) || short(req.headers["cf-connecting-ip"]) || socket;
 }
 
 export const envInt = (name: string, fallback: number): number => {

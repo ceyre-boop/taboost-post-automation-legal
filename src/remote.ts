@@ -137,7 +137,8 @@ async function main(): Promise<void> {
   for (let tries = 0; ; tries++) {
     try { await startServer({ port: PORT, host, open: false, token: TOKEN }); break; }
     catch (e) {
-      if ((e as NodeJS.ErrnoException).code === "EADDRINUSE" && tries < 10) {
+      // --fixed-port (the boot service): never move, because the saved phone link points at this port. Stop, and launchd tries again.
+      if ((e as NodeJS.ErrnoException).code === "EADDRINUSE" && tries < 10 && !has("fixed-port")) {
         console.log(`Port ${PORT} busy, trying ${PORT + 1}…`); PORT++; continue;
       }
       throw e;

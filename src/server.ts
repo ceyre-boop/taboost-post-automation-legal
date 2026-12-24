@@ -300,7 +300,9 @@ export function allowedRequest(req: IncomingMessage, port: number, remote: boole
       try { from = new URL(origin).host.toLowerCase(); } catch { from = ""; }
       if (from !== String(req.headers.host ?? "").toLowerCase()) return { ok: false, why: "Only the app's own page can do that." };
     } else if (origin === "null") return { ok: false, why: "Only the app's own page can do that." };
-    if (String(req.headers["sec-fetch-site"] ?? "") === "cross-site") return { ok: false, why: "Only the app's own page can do that." };
+    // Tapping a link to the phone page from another page (Skyler's own page does this) only opens it: a plain page load, nothing is sent or posted.
+    const opensPhonePage = req.method === "GET" && /^\/m\/?(\?|$)/.test(req.url ?? "") && req.headers["sec-fetch-mode"] === "navigate" && req.headers["sec-fetch-dest"] === "document";
+    if (String(req.headers["sec-fetch-site"] ?? "") === "cross-site" && !opensPhonePage) return { ok: false, why: "Only the app's own page can do that." };
     return { ok: true };
   }
   const mine = new Set([`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`]);
