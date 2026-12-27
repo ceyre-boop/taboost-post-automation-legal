@@ -1,11 +1,13 @@
-// Comments under a video: read them, and answer one. YouTube only for now. Answering is
-// only for Buddy's own set of accounts ("buddy"), never for a business or a person's set, and only
-// while the channel that is signed in is the one named in youtube-handle.txt in that set's
-// folder: a Google login can hold several channels, and the wrong one must never speak.
+// Comments under a video: read them, and answer one. YouTube only for now. Only for the two
+// sets that are Northbound's own ("northbound" and "buddy"), never for another business or a
+// person, and only while the channel that is signed in is the one named in youtube-handle.txt in
+// that set's folder: a Google login can hold several channels, and the wrong one must never speak.
+// It always works in a window of its own, so it can't land in the middle of a post.
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "playwright-core";
-import { pageFor, withBrowser } from "./browser.ts";
+import { withBrowser } from "./browser.ts";
+import { openPage } from "./hidden.ts";
 import { APP_DIR, cleanAccountId } from "./config.ts";
 import { sleep } from "./sleep.ts";
 
@@ -13,18 +15,17 @@ export const REPLIES_A_DAY = 5;
 export interface Reply { author: string; text: string; }
 export interface Comment { video: string; title: string; id: string; author: string; text: string; when: string; owner: boolean; picture: boolean; replies: Reply[]; }
 
-const YT = /(^|\.)youtube\.com/;
 const VIDEO = /^[\w-]{11}$/, COMMENT = /^[\w-]{20,40}$/;
 export const cleanHandle = (s: string): string => s.trim().toLowerCase().replace(/^@?/, "@");
 
-export function onlyBuddy(account = process.env.POSTER_ACCOUNT ?? ""): void {
-  if (cleanAccountId(account) !== "buddy") throw new Error("Comments are only answered from Buddy's own accounts (POSTER_ACCOUNT=buddy).");
+export function onlyOurs(account = process.env.POSTER_ACCOUNT ?? ""): void {
+  if (!["northbound", "buddy"].includes(cleanAccountId(account))) throw new Error("Comments are only answered from Northbound's own accounts (POSTER_ACCOUNT=northbound).");
 }
 /** The channel that may speak. No file = nobody does. */
 export function allowedHandle(): string {
   let h = "";
   try { h = readFileSync(join(APP_DIR, "youtube-handle.txt"), "utf8").trim(); } catch { /* none */ }
-  if (!/^@?[\w.\-·]{3,30}$/.test(h)) throw new Error("Buddy's own YouTube channel is not set up yet (youtube-handle.txt).");
+  if (!/^@?[\w.\-·]{3,30}$/.test(h)) throw new Error("The YouTube channel that may answer is not named yet (youtube-handle.txt).");
   return cleanHandle(h);
 }
 
@@ -50,6 +51,12 @@ export function takeReply(id: string): void {
 }
 
 /* ---- YouTube's page ---- */
+function ownPage<T>(fn: (page: Page) => Promise<T>): Promise<T> {
+  return withBrowser(async (ctx) => {
+    const page = await openPage(ctx);
+    try { return await fn(page); } finally { await page.close().catch(() => {}); }
+  });
+}
 async function openComments(page: Page, url: string): Promise<boolean> {
   await page.goto(url, { waitUntil: "domcontentloaded" });
   await sleep(2000);
@@ -100,11 +107,11 @@ async function readThreads(page: Page): Promise<Omit<Comment, "video">[]> {
 }
 
 export async function readComments(videos: string[]): Promise<Comment[]> {
-  onlyBuddy();
+  onlyOurs();
   const bad = videos.find((v) => !VIDEO.test(v));
   if (bad || !videos.length) throw new Error(`Not a YouTube video: ${bad ?? "(none)"}`);
-  return withBrowser(async (ctx) => {
-    const page = await pageFor(ctx, YT), all: Comment[] = [];
+  return ownPage(async (page) => {
+    const all: Comment[] = [];
     for (const video of videos) {
       if (!(await openComments(page, `https://www.youtube.com/watch?v=${video}`))) continue;
       all.push(...(await readThreads(page)).filter((c) => c.id && !c.id.includes(".")).map((c) => ({ video, ...c })));
@@ -123,16 +130,15 @@ async function signedInAs(page: Page): Promise<string> {
 
 /** Answer one comment. "unconfirmed" = pressed, but not seen on the page: it counts as sent and is never tried again. */
 export async function replyTo(video: string, comment: string, text: string): Promise<"posted" | "unconfirmed"> {
-  onlyBuddy();
+  onlyOurs();
   const me = allowedHandle();
   if (!VIDEO.test(video) || !COMMENT.test(comment)) throw new Error("Not a YouTube comment.");
   if (!text.trim() || text.length > 500) throw new Error("An answer is 1 to 500 characters.");
   if (book().sent[comment]) throw new Error("This comment was already answered.");
-  return withBrowser(async (ctx) => {
-    const page = await pageFor(ctx, YT);
+  return ownPage(async (page) => {
     if (!(await openComments(page, `https://www.youtube.com/watch?v=${video}&lc=${comment}`))) throw new Error("The comments did not open.");
     const now = await signedInAs(page);
-    if (now !== me) throw new Error(`YouTube is signed in as ${now}, not as Buddy (${me}). Nothing was written.`);
+    if (now !== me) throw new Error(`YouTube is signed in as ${now}, not as ${me}. Nothing was written.`);
     const thread = page.locator("ytd-comments ytd-comment-thread-renderer").filter({ has: page.locator(`#comment #published-time-text a[href*="lc=${comment}"]`) }).first();
     if (!(await thread.count())) throw new Error("That comment is not there any more.");
     const theirs = await readThreads(page);

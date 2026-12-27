@@ -86,7 +86,7 @@ async function cmdReady(): Promise<void> {
   log(`Ready: this Chrome is open and works off screen (process ${pid}, CDP :${CDP_PORT}).`);
 }
 
-/** comments: read them (one line of JSON). reply: answer one, from Buddy's own channel only. */
+/** comments: read them (one line of JSON). reply: answer one, from Northbound's own channel only. */
 async function cmdComments(): Promise<void> {
   console.log(JSON.stringify(await readComments((arg("video") ?? "").split(",").filter(Boolean))));
 }
@@ -184,7 +184,7 @@ try {
   node src/cli.ts status [--platform tiktok]
   node src/cli.ts show   [--platform tiktok]   (put that site's window on screen)
   node src/cli.ts ready                         (only keep this set's Chrome open, off screen)
-  node src/cli.ts comments --video <id,id>       (YouTube; Buddy's set only)
+  node src/cli.ts comments --video <id,id>       (YouTube; Northbound's sets only)
   node src/cli.ts reply  --video <id> --comment <id> --text "..."
   node src/cli.ts post   --dir <folder> | --video <file> [--video <file> ...]
                          [--caption "text"] [--platform tiktok,instagram,youtube]

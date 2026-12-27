@@ -4,24 +4,24 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { APP_DIR } from "./config.ts";
-import { REPLIES_A_DAY, allowedHandle, cleanHandle, onlyBuddy, readComments, repliesToday, replyTo, takeReply } from "./comments.ts";
+import { REPLIES_A_DAY, allowedHandle, cleanHandle, onlyOurs, readComments, repliesToday, replyTo, takeReply } from "./comments.ts";
 
 const id = (n: number) => `UgxTestComment${String(n).padStart(12, "0")}`;
 const file = (name: string) => join(APP_DIR, name);
 
-test("only Buddy's own set may read or answer comments", async () => {
-  for (const a of ["", "northbound", "skyler", "buddy2"]) assert.throws(() => onlyBuddy(a), /only answered from Buddy's own/);
-  onlyBuddy("buddy"); onlyBuddy("Buddy");
-  await assert.rejects(readComments(["2CaeaLasMC0"]), /only answered from Buddy's own/); // these tests run as no set
-  await assert.rejects(replyTo("2CaeaLasMC0", id(1), "hi"), /only answered from Buddy's own/);
+test("only Northbound's own sets may read or answer comments", async () => {
+  for (const a of ["", "taboost", "skyler", "buddy2"]) assert.throws(() => onlyOurs(a), /only answered from Northbound's own/);
+  for (const a of ["buddy", "northbound", "Northbound"]) onlyOurs(a);
+  await assert.rejects(readComments(["2CaeaLasMC0"]), /only answered from Northbound's own/); // these tests run as no set
+  await assert.rejects(replyTo("2CaeaLasMC0", id(1), "hi"), /only answered from Northbound's own/);
 });
 
-test("nobody speaks until Buddy's own channel is named", () => {
+test("nobody speaks until the channel is named", () => {
   mkdirSync(APP_DIR, { recursive: true });
   rmSync(file("youtube-handle.txt"), { force: true });
-  assert.throws(allowedHandle, /not set up yet/);
+  assert.throws(allowedHandle, /not named yet/);
   writeFileSync(file("youtube-handle.txt"), "two words\n");
-  assert.throws(allowedHandle, /not set up yet/);
+  assert.throws(allowedHandle, /not named yet/);
   writeFileSync(file("youtube-handle.txt"), "BuddyTheRobot\n");
   assert.equal(allowedHandle(), "@buddytherobot");
   assert.equal(cleanHandle("@BuddyTheRobot "), "@buddytherobot");
