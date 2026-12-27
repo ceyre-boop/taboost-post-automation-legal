@@ -6,7 +6,8 @@ import { CDP_PORT, PROFILE_DIR } from "./config.ts";
 import { getPlatform } from "./platforms/index.ts";
 import { buildBatch, runBatch, loadBatch, listBatches, videosInDir, loggedInPlatforms, removeOnPage } from "./batch.ts";
 import { pageFor, withBrowser } from "./browser.ts";
-import { doneSigningIn, hiddenMode, hiddenPid, showForSignIn } from "./hidden.ts";
+import { readComments, replyTo } from "./comments.ts";
+import { doneSigningIn, hiddenMode, hiddenPid, keepHiddenWhileOpen, showForSignIn } from "./hidden.ts";
 
 const log = (m: string) => console.log(`[${new Date().toLocaleTimeString()}] ${m}`);
 
@@ -70,6 +71,27 @@ async function cmdStatus(platformId: string): Promise<void> {
   if (offScreen) log(hiddenMode() ? "Hidden mode: this Chrome works off screen." : "Hidden mode is off, but this Chrome was started hidden and still works off screen. Quit it once, when nothing is posting, and it comes back the ordinary way.");
   else if (hiddenMode()) log("Hidden mode is on, but this Chrome was started the ordinary way. Quit it once, when nothing is posting, and it comes back hidden.");
   await browser.close();
+}
+
+/** ready: only make sure this set's Chrome is open and stays off screen, for work done by
+ *  another program (Buddy's browser jobs). Opens no site. Refuses a Chrome that would show. */
+async function cmdReady(): Promise<void> {
+  if (!hiddenMode()) throw new Error("Hidden mode is off for this set of accounts, so its Chrome would open on screen.");
+  await launchChrome("about:blank");
+  const { browser } = await attach(); // opens a window off screen when there is none
+  const pid = await hiddenPid(browser);
+  await browser.close(); // detaches only
+  if (!pid) throw new Error("This Chrome was opened the ordinary way and is still on screen. Quit it once (Cmd-Q) and try again.");
+  keepHiddenWhileOpen(pid);
+  log(`Ready: this Chrome is open and works off screen (process ${pid}, CDP :${CDP_PORT}).`);
+}
+
+/** comments: read them (one line of JSON). reply: answer one, from Buddy's own channel only. */
+async function cmdComments(): Promise<void> {
+  console.log(JSON.stringify(await readComments((arg("video") ?? "").split(",").filter(Boolean))));
+}
+async function cmdReply(): Promise<void> {
+  console.log(await replyTo(arg("video") ?? "", arg("comment") ?? "", arg("text") ?? ""));
 }
 
 /** post: one or many videos → one or many platforms. Dry run unless --live. */
@@ -148,6 +170,9 @@ const platformId = arg("platform", "tiktok")!.split(",")[0];
 try {
   if (cmd === "login") await cmdLogin(platformId);
   else if (cmd === "status") await cmdStatus(platformId);
+  else if (cmd === "ready") await cmdReady();
+  else if (cmd === "comments") await cmdComments();
+  else if (cmd === "reply") await cmdReply();
   else if (cmd === "show") await cmdShow(platformId);
   else if (cmd === "post") await cmdPost();
   else if (cmd === "delete") await cmdDelete();
@@ -158,6 +183,9 @@ try {
   node src/cli.ts login  [--platform tiktok|instagram|youtube]
   node src/cli.ts status [--platform tiktok]
   node src/cli.ts show   [--platform tiktok]   (put that site's window on screen)
+  node src/cli.ts ready                         (only keep this set's Chrome open, off screen)
+  node src/cli.ts comments --video <id,id>       (YouTube; Buddy's set only)
+  node src/cli.ts reply  --video <id> --comment <id> --text "..."
   node src/cli.ts post   --dir <folder> | --video <file> [--video <file> ...]
                          [--caption "text"] [--platform tiktok,instagram,youtube]
                          [--live] [--delete-after] [--space 60]

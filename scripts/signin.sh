@@ -6,6 +6,7 @@
 # TikTok) connect from the phone instead: Connect, then sign in on the platform's own page.
 #   sh scripts/signin.sh --device skyler    the profile Skyler's phone posts from (use this)
 #   sh scripts/signin.sh [set name]         a named set's profile, e.g. Northbound
+#   sh scripts/signin.sh <set name> <url>...   the same, opening these pages instead
 # Quit that Chrome window (Cmd-Q) when done; the next post reopens it for posting.
 BASE="$HOME/Library/Application Support/TaboostPoster"
 [ -d "$BASE" ] || BASE="$HOME/Library/Application Support/NorthboundPoster"
@@ -20,8 +21,10 @@ if [ "$1" = "--device" ]; then
 else
   DIR="$BASE${1:+/accounts/$1}/chrome-profile"
 fi
+[ "$1" = "--device" ] && shift
+[ $# -gt 0 ] && shift
+[ $# -gt 0 ] || set -- https://www.facebook.com/ https://x.com/login https://www.threads.net/login
 mkdir -p "$DIR"
 pkill -f -- "--user-data-dir=$DIR" 2>/dev/null; sleep 2
-open -na "Google Chrome" --args --user-data-dir="$DIR" --no-first-run \
-  https://www.facebook.com/ https://x.com/login https://www.threads.net/login
+open -na "Google Chrome" --args --user-data-dir="$DIR" --no-first-run "$@"
 echo "Sign in, then Cmd-Q that Chrome window. Posting reopens it automatically."

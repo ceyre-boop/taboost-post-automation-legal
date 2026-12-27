@@ -149,6 +149,22 @@ export function keepHidden(pid: number): () => void {
   return () => { child.kill(); };
 }
 
+/** The same watcher for work that is not done by this tool (Buddy's browser jobs, through
+ *  the Claude extension): it runs for as long as this Chrome is open, not for one job, and
+ *  there is only ever one per Chrome. */
+export function keepHiddenWhileOpen(pid: number): void {
+  const file = join(ROOT_DIR, `watching-${pid}`);
+  try {
+    const old = Number(readFileSync(file, "utf8"));
+    const cmd = old > 0 ? spawnSync("ps", ["-ww", "-o", "command=", "-p", String(old)], { encoding: "utf8" }).stdout ?? "" : "";
+    if (cmd.includes("osascript") && cmd.includes(` ${pid} `)) return;
+  } catch { /* none yet */ }
+  const child = spawn("osascript", ["-l", "JavaScript", "-e", WATCHER, String(pid), String(pid), showingFile(pid)], { stdio: "ignore", detached: true });
+  child.on("error", () => {});
+  child.unref();
+  if (child.pid) writeFileSync(file, String(child.pid));
+}
+
 /** A page that does not answer (crashed, stuck, just closing) is not waited for. */
 const within = <T>(ms: number, work: Promise<T>, late: T): Promise<T> => {
   let timer: NodeJS.Timeout;

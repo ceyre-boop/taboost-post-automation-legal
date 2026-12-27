@@ -1,0 +1,153 @@
+// Comments under a video: read them, and answer one. YouTube only for now. Answering is
+// only for Buddy's own set of accounts ("buddy"), never for a business or a person's set, and only
+// while the channel that is signed in is the one named in youtube-handle.txt in that set's
+// folder: a Google login can hold several channels, and the wrong one must never speak.
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { Page } from "playwright-core";
+import { pageFor, withBrowser } from "./browser.ts";
+import { APP_DIR, cleanAccountId } from "./config.ts";
+import { sleep } from "./sleep.ts";
+
+export const REPLIES_A_DAY = 5;
+export interface Reply { author: string; text: string; }
+export interface Comment { video: string; title: string; id: string; author: string; text: string; when: string; owner: boolean; picture: boolean; replies: Reply[]; }
+
+const YT = /(^|\.)youtube\.com/;
+const VIDEO = /^[\w-]{11}$/, COMMENT = /^[\w-]{20,40}$/;
+export const cleanHandle = (s: string): string => s.trim().toLowerCase().replace(/^@?/, "@");
+
+export function onlyBuddy(account = process.env.POSTER_ACCOUNT ?? ""): void {
+  if (cleanAccountId(account) !== "buddy") throw new Error("Comments are only answered from Buddy's own accounts (POSTER_ACCOUNT=buddy).");
+}
+/** The channel that may speak. No file = nobody does. */
+export function allowedHandle(): string {
+  let h = "";
+  try { h = readFileSync(join(APP_DIR, "youtube-handle.txt"), "utf8").trim(); } catch { /* none */ }
+  if (!/^@?[\w.\-·]{3,30}$/.test(h)) throw new Error("Buddy's own YouTube channel is not set up yet (youtube-handle.txt).");
+  return cleanHandle(h);
+}
+
+/* ---- never twice, and a few a day: kept in a file, so a restart resets nothing ---- */
+interface Book { day: string; count: number; sent: Record<string, string>; }
+const bookFile = () => join(APP_DIR, "comment-replies.json");
+const today = () => new Date().toLocaleDateString("en-CA");
+function book(): Book {
+  if (!existsSync(bookFile())) return { day: today(), count: 0, sent: {} };
+  const b = JSON.parse(readFileSync(bookFile(), "utf8")) as Book; // unreadable = stop: guessing could answer twice
+  return b.day === today() ? b : { day: today(), count: 0, sent: b.sent };
+}
+export const repliesToday = (): number => book().count;
+/** Written down BEFORE the button is pressed: a crash in between costs one answer, never makes two. */
+export function takeReply(id: string): void {
+  const b = book();
+  if (b.sent[id]) throw new Error("This comment was already answered.");
+  if (b.count >= REPLIES_A_DAY) throw new Error(`That is ${REPLIES_A_DAY} answers today, the most for one day.`);
+  b.sent[id] = new Date().toISOString(); b.count++;
+  mkdirSync(APP_DIR, { recursive: true });
+  writeFileSync(bookFile() + ".tmp", JSON.stringify(b, null, 1));
+  renameSync(bookFile() + ".tmp", bookFile());
+}
+
+/* ---- YouTube's page ---- */
+async function openComments(page: Page, url: string): Promise<boolean> {
+  await page.goto(url, { waitUntil: "domcontentloaded" });
+  await sleep(2000);
+  const consent = page.locator('button[aria-label*="Reject all"]').first();
+  if (await consent.isVisible().catch(() => false)) { await consent.click().catch(() => {}); await sleep(2500); }
+  for (let i = 0; i < 25; i++) {
+    if (await page.locator("ytd-comments ytd-comment-thread-renderer").count()) return true;
+    const head = await page.locator("ytd-comments-header-renderer #count").first().innerText({ timeout: 300 }).catch(() => "");
+    if (/^\D*0\D/.test(head) || (await page.locator("ytd-comments ytd-message-renderer").count())) return false; // none, or switched off
+    await page.evaluate(() => window.scrollBy(0, 700));
+    await sleep(600);
+  }
+  return false;
+}
+
+async function readThreads(page: Page): Promise<Omit<Comment, "video">[]> {
+  let last = -1;
+  for (let i = 0; i < 10; i++) {
+    const n = await page.locator("ytd-comments ytd-comment-thread-renderer").count();
+    if (n === last) break;
+    last = n;
+    await page.evaluate(() => window.scrollBy(0, 1500));
+    await sleep(900);
+  }
+  const more = page.locator("ytd-comments #replies #more-replies button");
+  for (let i = 0, k = Math.min(await more.count(), 20); i < k; i++) { await more.nth(i).evaluate((b: HTMLElement) => b.click()).catch(() => {}); await sleep(800); }
+  return page.evaluate(() => {
+    const txt = (el: Element | null) => (el as HTMLElement | null)?.innerText?.trim() ?? "";
+    /* a comment can be only emoji, and those are pictures: read their names too */
+    const words = (el: Element | null) => {
+      const go = (n: Node): string => n.nodeType === 3 ? n.textContent ?? "" : (n as Element).tagName === "IMG" ? (n as HTMLImageElement).alt : [...n.childNodes].map(go).join("");
+      return el ? go(el).trim() : "";
+    };
+    const who = (c: Element) => txt(c.querySelector("#author-text")) || txt(c.querySelector("ytd-author-comment-badge-renderer"));
+    return [...document.querySelectorAll("ytd-comments ytd-comment-thread-renderer")].map((t) => {
+      const c = t.querySelector("#comment") ?? t;
+      const a = c.querySelector("#published-time-text a");
+      return {
+        title: document.title.replace(/ - YouTube$/, "").replace(/^\(\d+\) /, ""),
+        id: /[?&]lc=([\w-]+)/.exec(a?.getAttribute("href") ?? "")?.[1] ?? "",
+        author: who(c), text: words(c.querySelector("#content-text")).slice(0, 2000), when: txt(a),
+        owner: !!c.querySelector("ytd-author-comment-badge-renderer"),
+        picture: [...c.querySelectorAll("img")].some((i) => i.alt === "Comment image attachment"), // a GIF or picture, maybe with no words
+        replies: [...t.querySelectorAll("#replies ytd-comment-view-model")].map((r) => ({ author: who(r), text: words(r.querySelector("#content-text")).slice(0, 1000) })),
+      };
+    });
+  });
+}
+
+export async function readComments(videos: string[]): Promise<Comment[]> {
+  onlyBuddy();
+  const bad = videos.find((v) => !VIDEO.test(v));
+  if (bad || !videos.length) throw new Error(`Not a YouTube video: ${bad ?? "(none)"}`);
+  return withBrowser(async (ctx) => {
+    const page = await pageFor(ctx, YT), all: Comment[] = [];
+    for (const video of videos) {
+      if (!(await openComments(page, `https://www.youtube.com/watch?v=${video}`))) continue;
+      all.push(...(await readThreads(page)).filter((c) => c.id && !c.id.includes(".")).map((c) => ({ video, ...c })));
+    }
+    return all;
+  });
+}
+
+async function signedInAs(page: Page): Promise<string> {
+  await page.locator("#avatar-btn").first().click({ timeout: 8000 }).catch(() => { throw new Error("Not signed in to YouTube."); });
+  const h = await page.locator("ytd-active-account-header-renderer #channel-handle").first().innerText({ timeout: 8000 }).catch(() => "");
+  await page.keyboard.press("Escape");
+  if (!h) throw new Error("YouTube did not say which channel is signed in.");
+  return cleanHandle(h);
+}
+
+/** Answer one comment. "unconfirmed" = pressed, but not seen on the page: it counts as sent and is never tried again. */
+export async function replyTo(video: string, comment: string, text: string): Promise<"posted" | "unconfirmed"> {
+  onlyBuddy();
+  const me = allowedHandle();
+  if (!VIDEO.test(video) || !COMMENT.test(comment)) throw new Error("Not a YouTube comment.");
+  if (!text.trim() || text.length > 500) throw new Error("An answer is 1 to 500 characters.");
+  if (book().sent[comment]) throw new Error("This comment was already answered.");
+  return withBrowser(async (ctx) => {
+    const page = await pageFor(ctx, YT);
+    if (!(await openComments(page, `https://www.youtube.com/watch?v=${video}&lc=${comment}`))) throw new Error("The comments did not open.");
+    const now = await signedInAs(page);
+    if (now !== me) throw new Error(`YouTube is signed in as ${now}, not as Buddy (${me}). Nothing was written.`);
+    const thread = page.locator("ytd-comments ytd-comment-thread-renderer").filter({ has: page.locator(`#comment #published-time-text a[href*="lc=${comment}"]`) }).first();
+    if (!(await thread.count())) throw new Error("That comment is not there any more.");
+    const theirs = await readThreads(page);
+    if (theirs.find((t) => t.id === comment)?.replies.some((r) => cleanHandle(r.author) === me)) throw new Error("This comment was already answered.");
+    await thread.scrollIntoViewIfNeeded();
+    await thread.locator("#comment #reply-button-end button").first().click();
+    const box = thread.locator("#reply-dialog #contenteditable-root").first();
+    await box.click();
+    await box.pressSequentially(text, { delay: 25 });
+    const typed = (await box.innerText()).replace(/\s+/g, " ").trim();
+    if (!typed.endsWith(text.replace(/\s+/g, " ").trim())) throw new Error("The box did not take the words as written. Nothing was sent.");
+    takeReply(comment);
+    await thread.locator("#reply-dialog #submit-button button").first().click();
+    const mine = thread.locator("ytd-comment-view-model").filter({ hasText: text.slice(0, 40) });
+    for (let i = 0; i < 20; i++) { await sleep(500); if ((await mine.count()) && !(await box.isVisible().catch(() => false))) return "posted"; }
+    return "unconfirmed";
+  });
+}
