@@ -13,7 +13,7 @@ import { sleep } from "./sleep.ts";
 
 export const REPLIES_A_DAY = 5;
 export interface Reply { author: string; text: string; }
-export interface Comment { video: string; title: string; id: string; author: string; text: string; when: string; owner: boolean; picture: boolean; replies: Reply[]; }
+export interface Comment { video: string; title: string; id: string; author: string; text: string; when: string; owner: boolean; picture: boolean; replies: Reply[]; unread: boolean; } // unread = it has replies that would not open
 
 const VIDEO = /^[\w-]{11}$/, COMMENT = /^[\w-]{20,40}$/;
 export const cleanHandle = (s: string): string => s.trim().toLowerCase().replace(/^@?/, "@");
@@ -81,8 +81,15 @@ async function readThreads(page: Page): Promise<Omit<Comment, "video">[]> {
     await page.evaluate(() => window.scrollBy(0, 1500));
     await sleep(900);
   }
-  const more = page.locator("ytd-comments #replies #more-replies button");
-  for (let i = 0, k = Math.min(await more.count(), 20); i < k; i++) { await more.nth(i).evaluate((b: HTMLElement) => b.click()).catch(() => {}); await sleep(800); }
+  /* YouTube folds replies away, in one of two kinds of box; only a real click opens the newer one */
+  const more = page.locator("ytd-comments #replies :is(#more-replies, #more-replies-sub-thread) button:visible");
+  for (let i = 0; i < 20 && (await more.count()); i++) {
+    const left = await more.count();
+    await more.first().click({ timeout: 4000 }).catch(() => {});
+    for (let k = 0; k < 8 && (await more.count()) >= left; k++) await sleep(500);
+    if ((await more.count()) >= left) break;
+  }
+  await sleep(800);
   return page.evaluate(() => {
     const txt = (el: Element | null) => (el as HTMLElement | null)?.innerText?.trim() ?? "";
     /* a comment can be only emoji, and those are pictures: read their names too */
@@ -91,7 +98,8 @@ async function readThreads(page: Page): Promise<Omit<Comment, "video">[]> {
       return el ? go(el).trim() : "";
     };
     const who = (c: Element) => txt(c.querySelector("#author-text")) || txt(c.querySelector("ytd-author-comment-badge-renderer"));
-    return [...document.querySelectorAll("ytd-comments ytd-comment-thread-renderer")].map((t) => {
+    /* an opened reply sits in a thread box of its own, inside the first: only the outer ones are comments */
+    return [...document.querySelectorAll("ytd-comments ytd-comment-thread-renderer")].filter((t) => !t.parentElement?.closest("ytd-comment-thread-renderer")).map((t) => {
       const c = t.querySelector("#comment") ?? t;
       const a = c.querySelector("#published-time-text a");
       return {
@@ -101,6 +109,7 @@ async function readThreads(page: Page): Promise<Omit<Comment, "video">[]> {
         owner: !!c.querySelector("ytd-author-comment-badge-renderer"),
         picture: [...c.querySelectorAll("img")].some((i) => i.alt === "Comment image attachment"), // a GIF or picture, maybe with no words
         replies: [...t.querySelectorAll("#replies ytd-comment-view-model")].map((r) => ({ author: who(r), text: words(r.querySelector("#content-text")).slice(0, 1000) })),
+        unread: [...t.querySelectorAll<HTMLElement>("#replies :is(#more-replies, #more-replies-sub-thread) button")].some((b) => b.checkVisibility()),
       };
     });
   });
@@ -141,8 +150,9 @@ export async function replyTo(video: string, comment: string, text: string): Pro
     if (now !== me) throw new Error(`YouTube is signed in as ${now}, not as ${me}. Nothing was written.`);
     const thread = page.locator("ytd-comments ytd-comment-thread-renderer").filter({ has: page.locator(`#comment #published-time-text a[href*="lc=${comment}"]`) }).first();
     if (!(await thread.count())) throw new Error("That comment is not there any more.");
-    const theirs = await readThreads(page);
-    if (theirs.find((t) => t.id === comment)?.replies.some((r) => cleanHandle(r.author) === me)) throw new Error("This comment was already answered.");
+    const theirs = (await readThreads(page)).find((t) => t.id === comment);
+    if (!theirs || theirs.unread) throw new Error("Could not read every reply under that comment, so nothing was written.");
+    if (theirs.replies.some((r) => cleanHandle(r.author) === me)) throw new Error("This comment was already answered.");
     await thread.scrollIntoViewIfNeeded();
     await thread.locator("#comment #reply-button-end button").first().click();
     const box = thread.locator("#reply-dialog #contenteditable-root").first();
