@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { BrowserContext } from "playwright-core";
 import { APP_DIR, cleanAccountId } from "./config.ts";
+import { openPage } from "./hidden.ts";
 import { PLATFORMS } from "./platforms/index.ts";
 
 export const APP_NAME = "Post Everywhere";
@@ -39,7 +40,7 @@ export const isAppPlatform = (id: string): boolean => appPlatformIds().includes(
 export async function disconnect(ctx: BrowserContext, platformId: string): Promise<void> {
   const meta = APP_PLATFORMS[platformId];
   if (!meta) throw new Error(`Unknown platform "${platformId}".`);
-  const page = ctx.pages()[0] ?? (await ctx.newPage());
+  const page = ctx.pages()[0] ?? (await openPage(ctx));
   const session = await ctx.newCDPSession(page);
   // Cookies are removed by reading the names for these sites and deleting each one. The
   // values are never looked at, kept or logged.

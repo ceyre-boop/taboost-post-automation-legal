@@ -5,7 +5,8 @@ import { sleep } from "./sleep.ts";
 import { CDP_PORT, PROFILE_DIR } from "./config.ts";
 import { getPlatform } from "./platforms/index.ts";
 import { buildBatch, runBatch, loadBatch, listBatches, videosInDir, loggedInPlatforms, removeOnPage } from "./batch.ts";
-import { withBrowser } from "./browser.ts";
+import { pageFor, withBrowser } from "./browser.ts";
+import { doneSigningIn, hiddenMode, hiddenPid, showForSignIn } from "./hidden.ts";
 
 const log = (m: string) => console.log(`[${new Date().toLocaleTimeString()}] ${m}`);
 
@@ -24,18 +25,38 @@ const has = (flag: string) => process.argv.includes(`--${flag}`);
 
 async function cmdLogin(platformId: string): Promise<void> {
   const platform = getPlatform(platformId);
-  await launchChrome(platform.loginUrl);
+  await launchChrome(platform.loginUrl, undefined, { visible: true });
   const { browser, page } = await attach();
   if (await platform.isLoggedIn(page)) {
+    const offScreen = !!(await hiddenPid(browser));
+    await doneSigningIn(page); // nothing to sign in to: a hidden Chrome goes off screen again
     log(`${platform.id}: already logged in. Profile: ${PROFILE_DIR}`);
+    if (offScreen) log(`To see its window anyway (a check the site wants from a person): node src/cli.ts show --platform ${platform.id}`);
   } else {
+    if (await hiddenPid(browser)) await showForSignIn(page);
     log(`${platform.id}: log in inside the Chrome window that just opened. Waiting (up to 10 min)...`);
     const deadline = Date.now() + 10 * 60_000;
     while (Date.now() < deadline && !(await platform.isLoggedIn(page))) await sleep(2000);
     const ok = await platform.isLoggedIn(page);
+    if (ok) await doneSigningIn(page);
     log(ok ? "Logged in. Session saved in the Chrome profile." : "Timed out waiting for login. Run login again when you are ready.");
     if (!ok) process.exitCode = 2;
   }
+  await browser.close(); // detaches only; the Chrome window stays open
+}
+
+/** show: put a site's window on screen for a person, signed in or not: an "are you human"
+ *  check, a code, a look at the account. A hidden Chrome keeps it up for 15 minutes; the
+ *  first job after that takes it off screen again. */
+async function cmdShow(platformId: string): Promise<void> {
+  const platform = getPlatform(platformId);
+  await launchChrome(platform.loginUrl, undefined, { visible: true });
+  const { browser, context } = await attach();
+  const page = await pageFor(context, platform.host);
+  if (!platform.host.test(page.url())) await page.goto(platform.loginUrl, { waitUntil: "domcontentloaded" }).catch(() => {});
+  const offScreen = !!(await hiddenPid(browser));
+  await showForSignIn(page);
+  log(`${platform.id}: its window is on screen.${offScreen ? " It stays up for 15 minutes; the first job after that takes it off screen again." : ""}`);
   await browser.close(); // detaches only; the Chrome window stays open
 }
 
@@ -44,6 +65,10 @@ async function cmdStatus(platformId: string): Promise<void> {
   await launchChrome("about:blank");
   const { browser, page } = await attach();
   log(`${platform.id}: ${(await platform.isLoggedIn(page)) ? "logged in" : "NOT logged in"} (CDP :${CDP_PORT})`);
+  // How this Chrome works is fixed when it starts; the switch only counts at its next start.
+  const offScreen = !!(await hiddenPid(browser));
+  if (offScreen) log(hiddenMode() ? "Hidden mode: this Chrome works off screen." : "Hidden mode is off, but this Chrome was started hidden and still works off screen. Quit it once, when nothing is posting, and it comes back the ordinary way.");
+  else if (hiddenMode()) log("Hidden mode is on, but this Chrome was started the ordinary way. Quit it once, when nothing is posting, and it comes back hidden.");
   await browser.close();
 }
 
@@ -123,6 +148,7 @@ const platformId = arg("platform", "tiktok")!.split(",")[0];
 try {
   if (cmd === "login") await cmdLogin(platformId);
   else if (cmd === "status") await cmdStatus(platformId);
+  else if (cmd === "show") await cmdShow(platformId);
   else if (cmd === "post") await cmdPost();
   else if (cmd === "delete") await cmdDelete();
   else if (cmd === "batch:resume") await cmdBatchResume(maybeId);
@@ -131,6 +157,7 @@ try {
     console.log(`usage:
   node src/cli.ts login  [--platform tiktok|instagram|youtube]
   node src/cli.ts status [--platform tiktok]
+  node src/cli.ts show   [--platform tiktok]   (put that site's window on screen)
   node src/cli.ts post   --dir <folder> | --video <file> [--video <file> ...]
                          [--caption "text"] [--platform tiktok,instagram,youtube]
                          [--live] [--delete-after] [--space 60]

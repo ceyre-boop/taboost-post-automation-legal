@@ -11,6 +11,7 @@ import { APP_DIR, CDP_PORT, accountProfile, defaultProfile, type Profile } from 
 import { getDevice, createDevice, findDeviceByName, profileOf, type Device } from "./devices.ts";
 import { openView, getView, closeView } from "./remote-view.ts";
 import { withBrowser, pageFor } from "./browser.ts";
+import { doneSigningIn, openPage, raise, showForSignIn, signInOver } from "./hidden.ts";
 import { PLATFORMS, getPlatform } from "./platforms/index.ts";
 import { buildBatch, finishedVideos, recoverLatestBatch, runBatch as runBatchEngine, saveBatch, type Batch } from "./batch.ts";
 import { connectionView, disconnectProvider, finishConnect, PROVIDERS, startConnect, tokensFor } from "./official/oauth.ts";
@@ -108,14 +109,24 @@ async function finishPage(req: IncomingMessage, res: ServerResponse, url: URL): 
   res.end(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><body style="font:17px/1.5 -apple-system,sans-serif;background:#0d1117;color:#e9ecf2;padding:40px 22px;max-width:520px;margin:auto"><h1 style="font-size:24px">${title === "Connected" ? "✓ " : ""}${esc(title)}</h1><p>${esc(body)}</p></body>`);
 }
 
+/** Set of accounts -> the site a person is signing in to. A hidden Chrome shows its window
+ *  until that sign-in is over (signInOver in hidden.ts). */
+const signingIn = new Map<string, { id: string; seenOut: boolean }>();
+
 async function status(profile: Profile = defaultProfile) {
   return withBrowser(async (ctx) => {
     const out: Record<string, { label: string; loggedIn: boolean; verified: boolean; postsUrl: string }> = {};
     // Only the platforms the app offers, in the order it shows them.
     for (const id of appPlatformIds()) {
       const p = PLATFORMS[id];
-      const page = ctx.pages()[0] ?? (await ctx.newPage());
+      const page = ctx.pages()[0] ?? (await openPage(ctx));
       out[p.id] = { label: p.label, loggedIn: await p.isLoggedIn(page).catch(() => false), verified: p.verified ?? false, postsUrl: APP_PLATFORMS[id].postsUrl };
+    }
+    const waiting = signingIn.get(profile.dir);
+    if (waiting && signInOver(waiting, !!out[waiting.id]?.loggedIn)) {
+      signingIn.delete(profile.dir);
+      const page = ctx.pages()[0];
+      if (page) await doneSigningIn(page).catch(() => {});
     }
     return out;
   }, "about:blank", profile);
@@ -139,7 +150,10 @@ async function openLogin(platformId: string, profile: Profile = defaultProfile) 
   await withBrowser(async (ctx) => {
     const page = await pageFor(ctx, p.host);
     await page.goto(p.loginUrl, { waitUntil: "domcontentloaded" }).catch(() => {});
-    await page.bringToFront();
+    await showForSignIn(page);
+    // Signed out right now (the usual case): the first check that reads signed in ends it,
+    // however quickly the person was. Cannot tell: the window stays up, never the other way.
+    signingIn.set(profile.dir, { id: p.id, seenOut: !(await p.isLoggedIn(page).catch(() => true)) });
     const s = await ctx.newCDPSession(page);
     const { windowId } = await s.send("Browser.getWindowForTarget");
     await s.send("Browser.setWindowBounds", { windowId, bounds: { windowState: "normal" } });
@@ -158,7 +172,7 @@ function runJob(video: string, caption: string, platformIds: string[], live: boo
         await withBrowser(async (ctx) => {
           const page = await pageFor(ctx, p.host);
           if (!(await p.isLoggedIn(page))) throw new Error(`not logged in to ${p.label}. Click Connect first.`);
-          await page.bringToFront();
+          await raise(page);
           await p.post(page, { video, caption, dryRun: !live }, (m) => log(`  ${m}`));
           if (live && deleteAfter) {
             try {

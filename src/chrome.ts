@@ -1,10 +1,11 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
 import { platform, homedir } from "node:os";
 import { join } from "node:path";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
 import { defaultProfile, ensureDirs, type Profile } from "./config.ts";
 import { sleep } from "./sleep.ts";
+import { hiddenMode, hiddenPid, hideApp, isShowing, keepShowing, KEEP_RUNNING_FLAGS, openHidden, openPage } from "./hidden.ts";
 
 function chromeCandidates(): string[] {
   const env = process.env.POSTER_CHROME_PATH; // explicit override always wins
@@ -79,38 +80,59 @@ async function cdpAlive(port: number): Promise<boolean> {
   }
 }
 
+/** One folder can hold several Chrome profiles (a second Google account added in that
+ *  window makes one). A file next to the folder, with the folder's own name plus "-name"
+ *  (so "chrome-profile-name" for a set), names the one to post from, for example Default.
+ *  Without it Chrome opens the one used last, which nobody sees when the window is hidden.
+ *  One file per Chrome folder, so two phones never share one by accident.
+ *  Null: no file, or not a plain profile name. */
+export function chromeProfileName(dir: string): string | null {
+  try {
+    const name = readFileSync(`${dir}-name`, "utf8").trim();
+    return /^[A-Za-z0-9][A-Za-z0-9 _-]{0,39}$/.test(name) ? name : null;
+  } catch { return null; }
+}
+
 /** Launch the user's real Chrome on OUR profile folder with a local debugging port.
  *  Same approach RnR uses: the person logs in inside this window, the profile keeps
- *  the session, we never see or store credentials. Reuses an already-running instance. */
-export async function launchChrome(startUrl: string, profile: Profile = defaultProfile): Promise<void> {
+ *  the session, we never see or store credentials. Reuses an already-running instance.
+ *  In hidden mode (hidden.ts) it starts out of sight, unless `visible` asks for the window
+ *  (signing in). */
+export async function launchChrome(startUrl: string, profile: Profile = defaultProfile, opts: { visible?: boolean } = {}): Promise<void> {
   const { dir, port } = profile;
   ensureDirs(dir);
+  const hidden = hiddenMode(dir);
   if (await cdpAlive(port)) {
     // Something answers on this port. Only reuse it if it is this profile's own Chrome:
-    // another set's Chrome would post from the wrong accounts.
+    // another set's Chrome would post from the wrong accounts. A Chrome that was started
+    // the ordinary way is reused the ordinary way (hiddenPid in hidden.ts); it is never
+    // closed here to make it hidden, because another program may be posting with it.
     const owner = chromeProfileOn(port);
-    if (owner === null || owner === dir) return;
-    throw new Error(`Another Chrome window (not this set of accounts) is using port ${port}. Quit the app's other Chrome windows and try again.`);
+    if (owner !== null && owner !== dir) throw new Error(`Another Chrome window (not this set of accounts) is using port ${port}. Quit the app's other Chrome windows and try again.`);
+    return;
   }
   const bin = findChrome();
-  const child = spawn(
-    bin,
-    [
-      `--remote-debugging-port=${port}`,
-      "--remote-debugging-address=127.0.0.1",
-      // Only a page served from this debugging port itself may open a debugging socket.
-      // (It used to be "*", which let any web page try.) The app's own connections are
-      // made from Node, which sends no Origin and is always allowed.
-      `--remote-allow-origins=http://127.0.0.1:${port}`,
-      `--user-data-dir=${dir}`,
-      "--no-first-run",
-      "--no-default-browser-check",
-      "--start-maximized",
-      startUrl,
-    ],
-    { detached: true, stdio: "ignore" },
-  );
-  child.unref();
+  const named = chromeProfileName(dir);
+  const args = [
+    `--remote-debugging-port=${port}`,
+    "--remote-debugging-address=127.0.0.1",
+    // Only a page served from this debugging port itself may open a debugging socket.
+    // (It used to be "*", which let any web page try.) The app's own connections are
+    // made from Node, which sends no Origin and is always allowed.
+    `--remote-allow-origins=http://127.0.0.1:${port}`,
+    `--user-data-dir=${dir}`,
+    "--no-first-run",
+    "--no-default-browser-check",
+    ...(hidden ? KEEP_RUNNING_FLAGS : []),
+    ...(named ? [`--profile-directory=${named}`] : []),
+  ];
+  if (!(hidden && !opts.visible && openHidden(bin, args))) {
+    const child = spawn(bin, [...args, "--start-maximized", startUrl], { detached: true, stdio: "ignore" });
+    child.unref();
+    // Hidden mode, but started for a person to see (a sign-in): it stays up for them. (Not
+    // when a hidden start only fell back to this way: that one is hidden by its first job.)
+    if (hidden && opts.visible && child.pid) keepShowing(child.pid);
+  }
   const deadline = Date.now() + 20_000;
   while (Date.now() < deadline) {
     if (await cdpAlive(port)) return;
@@ -180,6 +202,8 @@ export async function attach(profile: Profile = defaultProfile, startUrl = "abou
     browser = await reopenAndConnect(profile, startUrl);
   }
   const context = browser.contexts()[0] ?? (await browser.newContext());
-  const page = context.pages()[0] ?? (await context.newPage());
+  const page = context.pages()[0] ?? (await openPage(context));
+  const pid = await hiddenPid(browser);
+  if (pid && !isShowing(pid)) hideApp(pid);
   return { browser, context, page };
 }

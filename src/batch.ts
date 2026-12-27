@@ -6,6 +6,7 @@ import { basename, extname, join, resolve } from "node:path";
 import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import { getPlatform, PLATFORMS } from "./platforms/index.ts";
 import { withBrowser, pageFor } from "./browser.ts";
+import { openPage, raise } from "./hidden.ts";
 import { recordPost } from "./history.ts";
 import { APP_DIR, defaultProfile, type Profile } from "./config.ts";
 import { sleep } from "./sleep.ts";
@@ -138,7 +139,7 @@ export async function loggedInPlatforms(profile: Profile = defaultProfile): Prom
   return withBrowser(async (ctx) => {
     const out: string[] = [];
     for (const p of Object.values(PLATFORMS)) {
-      const page = ctx.pages()[0] ?? (await ctx.newPage());
+      const page = ctx.pages()[0] ?? (await openPage(ctx));
       if (await p.isLoggedIn(page).catch(() => false)) out.push(p.id);
     }
     return out;
@@ -178,7 +179,7 @@ async function postOnPage(
   const platform = getPlatform(item.platform);
   const page = await pageFor(ctx, platform.host);
   if (!(await platform.isLoggedIn(page))) throw new Error(`Not logged in to ${platform.label}. Connect it first.`);
-  await page.bringToFront().catch(() => {}); // cosmetic; harmless if another tab is also fronting
+  await raise(page).catch(() => {}); // cosmetic; harmless if another tab is also fronting. A hidden Chrome skips it.
   await platform.post(page, { video: item.video, caption: item.caption, dryRun: !live, clicked }, log);
 }
 

@@ -129,7 +129,10 @@ function box(lines: string[]): void {
 async function main(): Promise<void> {
   takeLock();
   console.log("Starting Northbound Poster phone remote…");
-  await launchChrome("https://www.tiktok.com/tiktokstudio/upload"); // opens the profile's Chrome
+  // Started by hand: the profile's Chrome opens on screen, also in hidden mode, because the
+  // person connects accounts in it. Started by the boot service, nobody is there to look, so
+  // in hidden mode it starts hidden.
+  await launchChrome("https://www.tiktok.com/tiktokstudio/upload", undefined, { visible: !!process.stdout.isTTY });
 
   const useTunnel = !has("lan") && have("cloudflared");
   const host = useTunnel ? "127.0.0.1" : "0.0.0.0";
