@@ -7,7 +7,7 @@ import { getPlatform } from "./platforms/index.ts";
 import { buildBatch, runBatch, loadBatch, listBatches, videosInDir, loggedInPlatforms, removeOnPage } from "./batch.ts";
 import { pageFor, withBrowser } from "./browser.ts";
 import { readComments, replyTo } from "./comments.ts";
-import { doneSigningIn, hiddenMode, hiddenPid, keepHiddenWhileOpen, showForSignIn } from "./hidden.ts";
+import { tabShowing, doneSigningIn, hiddenMode, hiddenPid, keepHiddenWhileOpen, showForSignIn } from "./hidden.ts";
 
 const log = (m: string) => console.log(`[${new Date().toLocaleTimeString()}] ${m}`);
 
@@ -84,6 +84,20 @@ async function cmdReady(): Promise<void> {
   if (!pid) throw new Error("This Chrome was opened the ordinary way and is still on screen. Quit it once (Cmd-Q) and try again.");
   keepHiddenWhileOpen(pid);
   log(`Ready: this Chrome is open and works off screen (process ${pid}, CDP :${CDP_PORT}).`);
+}
+
+/** window: put this set's Chrome on screen with the page it is on, opening no site, for an hour
+ *  or until away. away: off screen again. For the button on Buddy's page. */
+async function cmdWindow(show: boolean): Promise<void> {
+  if (!hiddenMode()) throw new Error("Hidden mode is off for this set of accounts.");
+  if (show) await cmdReady(); // open, and watched: it goes off screen again by itself after the hour
+  const { browser, context } = await attach();
+  const open = context.pages().filter((p) => !p.isClosed()), real = open.filter((p) => /^https?:/.test(p.url()));
+  let page = real.at(-1) ?? open[0];
+  for (const p of real) if (await tabShowing(p)) page = p; // the tab he is on, not just the newest
+  if (show) await showForSignIn(page, 60 * 60_000); else await doneSigningIn(page);
+  await browser.close(); // detaches only
+  log(show ? "On screen for an hour, or until you put it away." : "Off screen again.");
 }
 
 /** comments: read them (one line of JSON). reply: answer one, from Northbound's own channel only. */
@@ -171,6 +185,7 @@ try {
   if (cmd === "login") await cmdLogin(platformId);
   else if (cmd === "status") await cmdStatus(platformId);
   else if (cmd === "ready") await cmdReady();
+  else if (cmd === "window" || cmd === "away") await cmdWindow(cmd === "window");
   else if (cmd === "comments") await cmdComments();
   else if (cmd === "reply") await cmdReply();
   else if (cmd === "show") await cmdShow(platformId);
@@ -184,6 +199,7 @@ try {
   node src/cli.ts status [--platform tiktok]
   node src/cli.ts show   [--platform tiktok]   (put that site's window on screen)
   node src/cli.ts ready                         (only keep this set's Chrome open, off screen)
+  node src/cli.ts window | away                 (put this set's hidden Chrome on screen for an hour, or off it again)
   node src/cli.ts comments --video <id,id>       (YouTube; Northbound's sets only)
   node src/cli.ts reply  --video <id> --comment <id> --text "..."
   node src/cli.ts post   --dir <folder> | --video <file> [--video <file> ...]

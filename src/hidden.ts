@@ -108,8 +108,8 @@ export function hiddenPid(browser: Browser | null): Promise<number | null> {
 const SIGN_IN_MS = 15 * 60_000;
 const showingFile = (pid: number) => join(ROOT_DIR, `showing-${pid}`);
 /** This Chrome's window is meant to be seen for the next minutes: nothing hides it. */
-export function keepShowing(pid: number): void {
-  try { writeFileSync(showingFile(pid), String(Date.now() + SIGN_IN_MS)); } catch { /* it is hidden at the next job, no worse */ }
+export function keepShowing(pid: number, ms = SIGN_IN_MS): void {
+  try { writeFileSync(showingFile(pid), String(Date.now() + ms)); } catch { /* it is hidden at the next job, no worse */ }
 }
 export function isShowing(pid: number): boolean {
   try {
@@ -236,10 +236,10 @@ export async function raise(page: Page): Promise<void> {
 
 /** Signing in, or a check a site wants from a person: put this page's window on screen, in
  *  front, and keep it there for a while. */
-export async function showForSignIn(page: Page): Promise<void> {
+export async function showForSignIn(page: Page, ms = SIGN_IN_MS): Promise<void> {
   const pid = await hiddenPid(page.context().browser());
   if (pid) {
-    keepShowing(pid);
+    keepShowing(pid, ms);
     jxa(`ObjC.import('AppKit'); const a = $.NSRunningApplication.runningApplicationWithProcessIdentifier(${pid}); if (!a.isNil()) { a.unhide; a.activateWithOptions(2); }`);
     const s = await page.context().newCDPSession(page);
     const { windowId } = await s.send("Browser.getWindowForTarget");
